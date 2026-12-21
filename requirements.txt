@@ -1,0 +1,9 @@
+av==19.1.0
+numpy==2.5.5
+opencv-contrib-python==5.1.0.95
+PySide6_Essentials==6.12.1
+shiboken6==6.12.1
+comtypes==1.5.0
+cv2_enumerate_cameras==1.4.0
+dxcam==0.3.0
+PyAudioWPatch==0.2.12.9

@@ -1,0 +1,13 @@
+# Keep the public tree restricted to source and documentation.
+*
+!/.gitignore
+!/*.py
+!/requirements.txt
+!/README.md
+!/DEPENDENCIES.md
+!/LICENSE
+!/LICENSE.md
+!/docs/
+!/docs/review.png
+!/docs/comparison.png
+
