@@ -33,9 +33,14 @@ def directshow(cfg,stop):
     with src:
         v=src.streams.video[0]
         mode=f'DirectShow / {v.cctx.name.upper()}'
+        if cfg.get('low_feed') and v.cctx.name=='mjpeg' and (v.cctx.width,v.cctx.height)==(w,h):
+            for p in src.demux(v):
+                if stop.is_set():return
+                if p.size:yield p,mode+' / COPY'
+            return
         for f in src.decode(v):
             if stop.is_set():return
-            yield f.to_ndarray(format='bgr24'),mode
+            yield (f if cfg.get('low_feed') else f.to_ndarray(format='bgr24')),mode
 
 def compatible(cfg,stop,original):
     # Some devices reject the FFmpeg graph. Set MJPG last because OpenCV
@@ -70,12 +75,15 @@ class CameraFeed:
         self.cfg=cfg.copy()
         self.cv=threading.Condition()
         self.stop=threading.Event()
-        self.buffer=deque(maxlen=6)
+        self.buffer=deque(maxlen=1 if cfg.get('low_feed') else 6)
         self.times=deque(maxlen=61)
         self.error=None;self.count=0;self.mode='';self.started=now()
         self.thread=threading.Thread(target=self._run,args=(grab,),daemon=True)
         self.thread.start()
     def _run(self,grab):
+        if self.cfg.get("low_feed"):
+            from playlow import background
+            background()
         try:
             with closing(simulated(grab,self.stop) if grab is not None else directshow(self.cfg,self.stop)) as frames:
                 for im,mode in frames:

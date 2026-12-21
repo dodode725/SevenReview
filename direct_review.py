@@ -20,6 +20,8 @@ class DirectMovie:
             self.flip=c.get('rotate',False)
             self.w,self.h=1920,1080
             self.times,self.last,self.end,self.rate=self.game.times,self.game.last,self.game.end,self.game.rate
+            if c.get('play_low'):
+                self.end=round(meta['duration_ns']/1000)
             layout=Layout(c,[])
             def blank(m):return np.zeros((m.h,m.w,3),np.uint8)
             layout.frame(blank(self.game),blank(self.camera) if self.camera else None,0)

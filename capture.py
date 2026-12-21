@@ -1,6 +1,6 @@
 import time,uuid,csv,threading
 from pathlib import Path
-from queue import SimpleQueue
+from queue import SimpleQueue,Empty
 KEYS=list('1234567')+['皿左','皿右']
 FIELDS=['session_id','elapsed_ns','physical','key','action','seq','device_id']
 def resolution():
@@ -28,7 +28,20 @@ class Capture:
             self.active.clear()
             self.motion.clear()
             self.prev.clear()
-    def start(self,folder):
+    def _write_log(self):
+        try:
+            pending=False;deadline=time.monotonic()+.2
+            while True:
+                try:row=self.rows.get(timeout=max(0,deadline-time.monotonic()))
+                except Empty:row=()
+                if row is None:break
+                if row:self.writer.writerow(row);pending=True
+                if time.monotonic()>=deadline:
+                    if pending:self.file.flush();pending=False
+                    deadline=time.monotonic()+.2
+            self.file.flush()
+        except Exception as e:self.write_error=e
+    def start(self,folder,*,async_write=False):
         with self.lock:
             if self.uid not in self.devices:raise ValueError('接続を確認してください')
             self.sid=uuid.uuid4().hex
@@ -36,6 +49,11 @@ class Capture:
             self.file=self.path.open('x',encoding='utf-8-sig',newline='')
             self.writer=csv.writer(self.file)
             self.writer.writerow(FIELDS)
+            self.write_error=None;self.rows=None
+            if async_write:
+                self.rows=SimpleQueue()
+                self.sink=threading.Thread(target=self._write_log,daemon=True)
+                self.sink.start()
             self.seq=0
             self.start_ns=time.perf_counter_ns()
             self.log(self.start_ns,'','','START')
@@ -45,16 +63,19 @@ class Capture:
         with self.lock:
             if self.file:
                 self.log(time.perf_counter_ns(),'','','STOP')
-                self.file.close()
-                self.file=None
+                if self.rows is not None:self.rows.put(None);self.sink.join()
+                try:self.file.close()
+                finally:self.file=None
+                if self.write_error:raise self.write_error
     def log(self,t,p,k,action):
         if self.file:
             self.seq+=1
             dt=max(0,t-self.start_ns)
             if self.seq>1:dt=max(dt,self.last)
             self.last=dt
-            self.writer.writerow([self.sid,dt,p,k,action,self.seq,self.uid])
-            self.file.flush()
+            row=[self.sid,dt,p,k,action,self.seq,self.uid]
+            if self.rows is not None:self.rows.put(row)
+            else:self.writer.writerow(row);self.file.flush()
     def edge(self,t,p,down,release='UP'):
         if down==(p in self.active):return
         if down:self.active.add(p)

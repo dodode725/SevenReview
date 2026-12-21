@@ -95,9 +95,13 @@ def compose(folder,meta,notify=lambda *_:None,cancel=None):
     with ExitStack() as stack:
         game=stack.enter_context(av.open(str(folder/'game.mp4')))
         videos=game.decode(video=0)
+        if c.get('play_low'):
+            from playlow import hold
+            videos=hold(videos,fps,num)
         if c['camera']:
             cam=stack.enter_context(av.open(str(folder/'camera.mp4')))
             hands=cam.decode(video=0);hfps=meta['stats']['camera']['fps']
+            if c.get('play_low'):hands=hold(hands,hfps,meta['stats']['camera']['frames'])
         out=stack.enter_context(av.open(str(partial),'w',options={'movflags':'+faststart'}))
         stream=video_track(out,codec,1920,1080,fps)
         if c['audio']:

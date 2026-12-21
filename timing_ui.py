@@ -15,8 +15,14 @@ class Signals(QObject):
     done=Signal()
 
 class TimingPanel(QWidget):
+    scan_progress=Signal(object,int)
+    scan_done=Signal(object,object)
+
     def __init__(self,main):
         super().__init__();self.main=main;self.rows=[];self.visible=[];self.selected=None;self.working=False
+        self.pending=None
+        self.scan_progress.connect(self.auto_progress)
+        self.scan_done.connect(self.auto_complete)
         l=col(self,8)
         self.detect=button('映像からノーツ読取',self.read,'primary')
         l.addLayout(row(self.detect,button('推定を消す',self.clear),button('差分CSV',self.export)))
@@ -45,7 +51,77 @@ class TimingPanel(QWidget):
         self.limit.valueChanged.connect(main.tol.setValue)
         main.tol.valueChanged.connect(self.limit.setValue)
         main.tol.valueChanged.connect(self.update_rows);main.chord.valueChanged.connect(self.update_rows)
+    def scan_target(self):
+        w=self.main
+        path=w.movie.path;crop=w.data['crops'][0]
+        if hasattr(w.movie,'game'):
+            # Map the visible lane on the review canvas back to game.mp4 pixels.
+            x,y,width,height=w.movie.boxes[0]
+            a0,b0,c0,d0=crop
+            src=w.movie.lane
+            l=max(a0,x);t=max(b0,y);r=min(a0+c0,x+width);u=min(b0+d0,y+height)
+            if r<=l or u<=t:raise ValueError('左のレーンを含めてください。')
+            crop=[src.x()+round((l-x)*src.width()/width),src.y()+round((t-y)*src.height()/height),
+                  round((r-l)*src.width()/width),round((u-t)*src.height()/height)]
+        return path,crop
+    def compare(self):
+        w=self.main
+        w.tabs.setCurrentWidget(self)
+        if not w.movie:return
+        expected=[e for e in w.filtered if e['source']=='期待']
+        if expected:
+            w.showNotes.setChecked(True)
+            if not w.playing and not any(abs(e['t']-w.t)<500000 for e in expected):
+                w.goto(next((e['t'] for e in expected if e['t']>w.t),expected[0]['t']))
+        elif self.pending is None:self.read()
+    def cancel_auto(self):
+        if self.pending is None:return
+        self.pending.set();self.pending=None
+        self.main.notesBtn.setText('ノーツ比較')
+        self.detect.setEnabled(True)
+        self.detect.setText('映像からノーツ読取')
+    def begin_auto(self):
+        w=self.main
+        if (self.pending is not None or w.recorder.stage!='idle' or 'auto_notes' in w.data
+                or any(e['source']=='期待' for e in w.data['events'])):return
+        try:path,crop=self.scan_target()
+        except ValueError as ex:
+            self.summary.setText(str(ex));return
+        end=w.movie.end
+        token=self.pending=Event()
+        self.detect.setEnabled(False)
+        self.auto_progress(token,0)
+        def worker():
+            from playlow import background
+            background()
+            def progress(n):
+                if not token.is_set():self.scan_progress.emit(token,n)
+            try:
+                result=scan(path,crop,0,end,progress=progress,cancel=token.is_set)
+            except Exception as ex:result=ex
+            if not token.is_set():self.scan_done.emit(token,result)
+        Thread(target=worker,daemon=True).start()
+    def auto_progress(self,token,n):
+        if token is not self.pending:return
+        self.main.notesBtn.setText(f'期待読取 {n}%')
+        self.detect.setText(f'ノーツ読取中 {n}%')
+        self.summary.setText('録画から期待ノーツを推定中。再生しながら待てます。')
+    def auto_complete(self,token,result):
+        if token is not self.pending:return
+        self.cancel_auto()
+        w=self.main
+        if w.recorder.stage!='idle' or any(e['source']=='期待' for e in w.data['events']):return
+        if isinstance(result,Exception) or not result or not result[0]:
+            w.notesBtn.setText('期待を再読取')
+            self.summary.setText('判定ラインとレーン全体を「切り抜き」で確認して再読取してください。'
+                                 if not isinstance(result,Exception) else '読取エラー  '+str(result))
+            return
+        w.data['auto_notes']=result[0]
+        w.store_estimates()
+        w.refresh()
     def reset(self):
+        self.cancel_auto()
+        self.main.notesBtn.setText('ノーツ比較')
         self.selected=None
         for w in (self.input,self.range,self.key,self.filter):
             w.blockSignals(True);w.setCurrentIndex(0);w.blockSignals(False)
@@ -62,6 +138,8 @@ class TimingPanel(QWidget):
         w=self.main
         if not w.movie:return
         E,A,src=self.events()
+        if E and self.pending is not None:self.cancel_auto()
+        if self.pending is None:w.notesBtn.setText(f'期待 {len(E)}打・比較' if E else 'ノーツ比較')
         self.rows=make_rows(E,A,w.tol.value()*1000,w.chord.value()*1000,w.data.get('game_marks'))
         w.line.results=self.rows;w.line.compare_events=E+A;w.line.update()
         self.active=[r for r in self.rows if not self.range.currentIndex() or w.data['a']<=r['t']<w.data['b']]
@@ -145,18 +223,19 @@ class TimingPanel(QWidget):
         if p:write_rows(p,self.visible,self.limit.value(),self.main.chord.value(),self.main.game.value())
     def clear(self):
         w=self.main
-        if w.movie and w.data.get('auto_notes'):
+        if w.movie and (self.pending is not None or w.data.get('auto_notes')):
+            self.cancel_auto()
             w.data['auto_notes']=[];w.store_estimates();w.refresh()
     def read(self):
         w=self.main
         if not w.movie or self.working:return
-        if hasattr(w.movie,'game'):
-            raise ValueError('素材再生中です。合成完了後に自動解析結果が表示されます。中止した場合は「再合成」を使えます。')
+        if w.recorder.stage!='idle':
+            raise ValueError('録画・合成の終了後に読み取れます。')
         if any(e['source']=='期待' for e in w.data['events']):
             raise ValueError('手入力・CSVの期待譜面を優先中です。重複を防ぐため自動読取を保留しました。')
-        w.pause();self.working=True
         a,b=(w.data['a'],w.data['b']) if self.range.currentIndex() else (0,w.movie.end)
-        path=w.movie.path;crop=w.data['crops'][0]
+        path,crop=self.scan_target()
+        self.cancel_auto();w.pause();self.working=True
         progress=QProgressDialog('レーンの白・青ノーツを追跡中…','中止',0,100,w)
         progress.setWindowTitle('ノーツ読取');progress.setWindowModality(Qt.ApplicationModal)
         progress.setMinimumDuration(0);progress.setAutoClose(False)

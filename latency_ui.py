@@ -206,7 +206,8 @@ class Debug(QDialog):
         if not i:return
         path=Path(self.choices[1].currentData());w=self.m.main
         if not w.movie or w.movie.path.parent!=path:
-            if not (path/'review.mp4').is_file():
-                QMessageBox.information(self,'計測','合成動画がまだありません。');return
-            w.open(path/'review.mp4')
+            if (path/'review.mp4').is_file():w.open(path/'review.mp4')
+            elif (path/'game.mp4').is_file() and (path/'session.json').is_file():
+                w.open(path,json.loads((path/'session.json').read_text('utf8')))
+            else:QMessageBox.information(self,'計測','録画素材が見つかりません。');return
         w.goto(round(t*1000));self.reject()

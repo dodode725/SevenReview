@@ -99,6 +99,9 @@ class Settings(QDialog):
             lay.addWidget(label('元のMP4を残して、新しい合成動画を書き出します。'))
             lay.addWidget(label(str(session),'section'))
         else:
+            self.profile=combo(['PlayLow  •  レーンと鍵盤の幅だけ','PlayLow  •  指定範囲全体','通常  •  停止後に自動合成'])
+            self.profile.setCurrentIndex((0 if self.cfg.get('lane_only',True) else 1) if self.cfg.get('play_low') else 2)
+            lay.addLayout(row(label('録画方式'),self.profile,None))
             self.fillDevices()
             self.monitor.currentIndexChanged.connect(self.reset_screen)
             self.camera.currentIndexChanged.connect(self.reset_hand)
@@ -106,7 +109,9 @@ class Settings(QDialog):
         l.addWidget(label('01    ゲーム画面','section'))
         if not session:l.addLayout(row(self.monitor,self.fps,self.cpu))
         self.boxstatus=label('');l.addLayout(row(*([] if session else [button('録画範囲を指定',self.screen)]),button('レーン・鍵盤を指定',self.lane),self.boxstatus,None))
-        if not session:l.addWidget(label('選んだ画面の範囲内に映るものをすべて記録します。プレビュー時は本アプリを一時的に透明にします。'))
+        if not session:
+            self.hint=label('')
+            l.addWidget(self.hint)
         l.addSpacing(4);l.addWidget(label('02    手元カメラ','section'))
         self.handbutton=button('切り抜き' if session else 'ライブ確認・切り抜き',self.hand)
         self.camSize=combo(['720p  /  30 fps','1080p  /  30 fps','480p  /  30 fps'])
@@ -132,6 +137,7 @@ class Settings(QDialog):
             lay.addLayout(row(label('保存先'),self.folder,button('変更',self.pick)))
             self.showMonitor=QCheckBox('録画モニターを表示（別画面を優先）')
             self.showMonitor.setChecked(self.cfg.get('show_monitor',True))
+            self.profile.currentIndexChanged.connect(self.update_status)
             self.toggleKey=selector(self.cfg)
             lay.addLayout(row(self.showMonitor,None,label('開始・停止'),self.toggleKey))
         self.update_status()
@@ -217,8 +223,16 @@ class Settings(QDialog):
         if hasattr(self,'boxstatus'):self.update_status()
     def reset_hand(self):
         self.cfg.update(hand=rec.FULL);self.update_status()
-    def update_status(self):
+    def update_status(self,*_):
         b=self.cfg['region'];mon=self.cfg.get('monitor') if self.session else self.monitor.currentData()
+        if not self.session:
+            from playlow import resolve
+            low=self.profile.currentIndex()!=2
+            self.showMonitor.setEnabled(not low)
+            if low:self.showMonitor.setChecked(False)
+            narrow=self.profile.currentIndex()==0
+            self.hint.setText(('左右を自動で切り抜きます。' if narrow else '')+'PlayLow はモニターを停止。保存後は素材を開き、必要な時に「再合成」。' if low else '指定範囲を録画して、停止時に合成動画を書き出します。')
+            if mon:b=resolve(dict(self.cfg,monitor=mon,play_low=low,lane_only=narrow))['region']
         self.boxstatus.setText(f'範囲 {round(b[2]*mon[2])} × {round(b[3]*mon[3])}' if mon else '画面なし')
         has_cam=bool(self.cfg.get('camera') if self.session else self.camera.currentData())
         for w in (self.rotate,self.delay,self.handbutton,self.camSize):w.setEnabled(has_cam)
@@ -229,7 +243,7 @@ class Settings(QDialog):
         if not self.session:
             if not self.monitor.currentData():raise ValueError('利用できる画面がありません')
             if not self.folder.text().strip():raise ValueError('保存先を指定してください')
-            self.cfg.update(monitor=self.monitor.currentData(),camera=self.camera.currentData(),audio=self.audio.currentData(),
+            self.cfg.update(play_low=self.profile.currentIndex()!=2,lane_only=self.profile.currentIndex()==0,monitor=self.monitor.currentData(),camera=self.camera.currentData(),audio=self.audio.currentData(),
                             folder=self.folder.text().strip(),fps=[60,30][self.fps.currentIndex()],cpu=self.cpu.isChecked(),usb=self.usb.isChecked(),
                             allow_silent=self.allowSilent.isChecked(),show_monitor=self.showMonitor.isChecked(),toggle_key=self.toggleKey.currentData(),
                             cam_height=[720,1080,480][self.camSize.currentIndex()])
@@ -257,7 +271,10 @@ class Settings(QDialog):
                 if kind=='region' and b!=self.cfg['region']:self.cfg.update(lane=rec.DEFAULT_LANE,keys=rec.DEFAULT_KEYS)
                 self.cfg[key]=b
             self.update_status()
-    def screen(self):self.edit('region',['録画範囲'],['region'])
+    def screen(self):
+        previous=self.cfg['region']
+        self.edit('region',['録画範囲'],['region'])
+        if self.cfg['region']!=previous and self.profile.currentIndex()==0:self.profile.setCurrentIndex(1)
     def lane(self):self.edit('lane',['レーン','鍵盤表示'],['lane','keys'])
     def hand(self):
         if self.session:return self.edit('hand',['手元（回転前）'],['hand'])
@@ -284,7 +301,7 @@ class Manager(QObject):
     def __init__(self,main):
         super().__init__(main)
         self.main=main;self.stage='idle';self.job=None;self.shortcut=None
-        self.cfgfile=main.root/'recorder.json';self.config=None;self.wasmax=True
+        self.cfgfile=main.root/'recorder-playlow.json';self.config=None;self.wasmax=True
         self.message.connect(self.handle);self.hotkey.connect(self.toggle)
         self.timer=QTimer(self);self.timer.timeout.connect(self.update);self.timer.start(250)
         self.tray=QSystemTrayIcon(main.windowIcon(),main)
@@ -310,8 +327,13 @@ class Manager(QObject):
         if self.monitor:self.monitor.hide()
     def defaults(self):
         cfg=dict(folder=str(Path(QStandardPaths.writableLocation(QStandardPaths.MoviesLocation))/'SevenReviewPreview'),
-                 camera=None,audio=None,show_monitor=False,cam_height=720,region=rec.FULL,lane=rec.DEFAULT_LANE,keys=rec.DEFAULT_KEYS,hand=rec.FULL)
+                 camera=None,audio=None,show_monitor=False,cam_height=480,region=rec.FULL,lane=rec.DEFAULT_LANE,keys=rec.DEFAULT_KEYS,hand=rec.FULL)
         if self.cfgfile.is_file():cfg.update(json.loads(self.cfgfile.read_text('utf8')))
+        else:
+            previous=self.main.root/'recorder.json'
+            if previous.is_file():cfg.update(json.loads(previous.read_text('utf8')))
+            if cfg.get('cam_height',720)!=480:cfg['hand']=rec.FULL
+            cfg.update(play_low=True,lane_only=True,cam_height=480,fps=60,show_monitor=False,cpu=False)
         return cfg
     @property
     def shortcut_name(self):return caption(key_of(self.config))
@@ -374,7 +396,9 @@ class Manager(QObject):
         if dlg.mode=='map':self.main.deviceDialog();return
         self.start_config(dlg.mode)
     def start_config(self,mode):
+        self.main.timing.cancel_auto()
         self.measure_error=''
+        if self.config.get('play_low'):self.config['show_monitor']=False
         registered=self.register()
         if not registered and key_of(self.config):
             QMessageBox.information(self.main,'キーを登録できません',self.shortcut_name+' は利用できません。今回は通知領域のSevenReviewを右クリックして操作できます。')
@@ -391,7 +415,7 @@ class Manager(QObject):
         action='計測' if mode=='A' else '録画'
         self.trayStart.setVisible(self.stage=='armed')
         self.trayStart.setText(action+'開始')
-        self.trayMonitor.setVisible(mode!='A' and self.stage in ('armed','count','starting','recording'))
+        self.trayMonitor.setVisible(not (self.config or {}).get('play_low') and mode!='A' and self.stage in ('armed','count','starting','recording'))
         self.trayStop.setText({'armed':'待機解除','count':'開始取り消し','starting':'準備中止','mixing':'合成中止'}.get(self.stage,action+'停止'))
         self.trayStop.setEnabled(self.stage not in ('idle','stopping'))
         if mode=='A':text='A  '+text.replace('録画','計測').replace('素材','数値')
@@ -456,6 +480,17 @@ class Manager(QObject):
         if kind=='measure_failed':
             self.measure_error=value
             self.tray.showMessage('遅延デバッグ','計測の保存に失敗しました。録画の合成は継続します。')
+        if kind=='materials':
+            self.finish('素材保存完了')
+            folder=Path(value)
+            try:
+                self.main.open(folder,json.loads((folder/'session.json').read_text('utf8')))
+                self.main.tabs.setCurrentWidget(self.main.timing)
+            except Exception as ex:
+                self.status('素材保存済み  /  '+str(folder))
+                if self.main.testAttribute(Qt.WA_DontShowOnScreen):raise
+                QMessageBox.warning(self.main,'素材を開けません',str(ex)+'\n'+str(folder))
+            return
         if kind=='mixing':
             self.hide_monitor();self.unregister();self.stage='mixing';self.restore()
             folder=Path(value).resolve()
@@ -501,10 +536,13 @@ class Manager(QObject):
             QMessageBox.warning(self.main,'録画・合成',value)
     def remix(self):
         self.main.pause()
-        file=QFileDialog.getOpenFileName(self.main,'録画素材の session.json を選択',self.defaults()['folder'],'録画素材 (session.json)')[0]
+        m=self.main.movie
+        start=m.path.parent if m and (m.path.parent/'session.json').exists() else self.defaults()['folder']
+        file=QFileDialog.getOpenFileName(self.main,'録画素材の session.json を選択',str(start),'録画素材 (session.json)')[0]
         if not file:return
         session=Path(file).parent;dlg=Settings(self,session)
         if not dlg.exec():return
+        self.main.timing.cancel_auto()
         self.wasmax=self.main.isMaximized()
         self.abort=threading.Event();self.stage='mixing';self.status('再合成中')
         dlg.meta['settings']=dlg.cfg

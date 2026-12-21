@@ -103,12 +103,12 @@ def crop(frame,box):
     x,y,r,b=rect(box,frame.shape[1],frame.shape[0])
     return frame[y:b,x:r]
 
-def grabber(cfg):
+def grabber(cfg,color='BGR'):
     import dxcam
     dev,out,w,h=cfg['monitor']
     if tuple(cfg['monitor']) not in monitors():raise ValueError('画面構成が変更されました。録画設定を開き直してください')
     region=rect(cfg['region'],w,h)
-    return dxcam.create(device_idx=dev,output_idx=out,output_color='BGR',region=region)
+    return dxcam.create(device_idx=dev,output_idx=out,output_color=color,region=region)
 
 def still(cfg):
     g=grabber(cfg)
@@ -156,7 +156,8 @@ def encode(out,stream,frame=None,index=0):
 class Recording:
     """One shared monotonic origin. Each producer writes its own seekable file."""
     def __init__(self,cfg,cap,notify=lambda *_:None,sources=None):
-        self.cfg=cfg.copy();self.cap=cap;self.notify=notify;self.sources=sources
+        from playlow import resolve
+        self.cfg=resolve(cfg);self.cap=cap;self.notify=notify;self.sources=sources
         self.stop_event=threading.Event();self.go=threading.Event()
         self.finished=threading.Event();self.ready=queue.Queue();self.errors=queue.Queue()
         self.stats={};self.start_ns=0;self.end_ns=0;self.log=None;self.result=None
@@ -204,11 +205,13 @@ class Recording:
                 if time.monotonic()>limit:raise RuntimeError('機器の初期化がタイムアウトしました')
             if not self.stop_event.is_set():
                 if self.cfg.get('usb'):
-                    self.log=self.cap.start(self.session);self.start_ns=self.cap.start_ns
+                    self.log=(self.cap.start(self.session,async_write=True) if self.cfg.get('play_low') else self.cap.start(self.session))
+                    self.start_ns=self.cap.start_ns
                 else:self.start_ns=clock()
                 self.go.set()
                 self.notify('recording',self.codec)
                 while not self.stop_event.wait(.4):
+                    if self.log and getattr(self.cap,'write_error',None):raise self.cap.write_error
                     if load:self.probe.load.append([round((clock()-self.start_ns)/1e6,2),*load.sample()])
                     if not self.dry and shutil.disk_usage(self.session).free<300*1024**2:
                         raise RuntimeError('空き容量の低下で録画を中止しました。素材を確認してください')
@@ -244,6 +247,10 @@ class Recording:
                     (self.session/'diagnostic-error.txt').write_text(traceback.format_exc(),'utf8')
                     self.notify('measure_failed',str(ex))
                 if self.dry:return
+            if self.cfg.get('play_low'):
+                self.result=self.session/'game.mp4'
+                self.notify('materials',str(self.session))
+                return
             self.notify('mixing',str(self.session))
             from mixdown import compose
             self.result=compose(self.session,meta,self.notify,self.abort_mix)
@@ -293,6 +300,9 @@ class Recording:
                 capture_format=feed.mode,source_width=raw.shape[1],source_height=raw.shape[0])
 
     def video(self,kind):
+        if self.cfg.get('play_low') and not self.dry:
+            from playlow import screen,camera
+            return camera(self) if kind=='camera' else screen(self)
         if kind=='camera':return self.camera_video()
         fps=self.cfg['fps']
         with ExitStack() as stack:
@@ -390,7 +400,7 @@ class Recording:
                     try:now,buf=q.get(timeout=.05)
                     except queue.Empty:continue
                 data=np.frombuffer(buf,dtype='<i2').reshape(-1,ch)
-                if data.size:self.audio_peak=max(self.audio_peak*.86,float(np.max(np.abs(data.astype(np.int32))))/32768)
+                if data.size and not self.cfg.get('play_low'):self.audio_peak=max(self.audio_peak*.86,float(np.max(np.abs(data.astype(np.int32))))/32768)
                 if ch==1:data=np.repeat(data,2,axis=1)
                 pos=round((now-self.start_ns)*rate/NS)-len(data)
                 if pos>n+rate*.025:pad(pos-n);n=pos

@@ -32,7 +32,7 @@ class Main(QMainWindow):
         super().__init__()
         self.root=Path(root or Path(os.environ['LOCALAPPDATA'])/'SevenReviewPreview')
         self.root.mkdir(parents=True,exist_ok=True)
-        self.setWindowTitle('SevenReview 2.5.1 preview  |  録画・分析  1P 7鍵 + 皿');self.setWindowIcon(icon())
+        self.setWindowTitle('SevenReview 2.6.1 PlayLow preview  |  録画・分析  1P 7鍵 + 皿');self.setWindowIcon(icon())
         self.movie=None;self.i=0;self.t=0;self.data={};self.filtered=[];self.usb=[];self.playing=False
         self.cap=Capture();self.tracker=None;self.dots=[];self.last_hand=None
         self.timer=QTimer(self);self.timer.setTimerType(Qt.PreciseTimer);self.timer.setInterval(5);self.timer.timeout.connect(self.tick)
@@ -55,7 +55,7 @@ class Main(QMainWindow):
         self.recStatus.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Preferred)
         self.recStatus.setMinimumWidth(140)
         self.name.setMaximumWidth(245)
-        l.addLayout(row(logo,label('SevenReview  2.5.1 preview','title'),self.name,self.recStatus,None,
+        l.addLayout(row(logo,label('SevenReview  2.6.1 PlayLow preview','title'),self.name,self.recStatus,None,
             self.device,button('切り抜き',self.crop),button('動画を開く',self.choose),self.remix,self.debugButton,self.recordButton))
         self.books=row();l.addLayout(self.books)
         mid=QHBoxLayout();mid.setSpacing(9);l.addLayout(mid,9)
@@ -132,8 +132,9 @@ class Main(QMainWindow):
         self.showNotes=QCheckBox('ノーツ');self.showNotes.setChecked(True)
         self.overlay.toggled.connect(self.change_view);self.showNotes.toggled.connect(self.change_view)
         self.legend=QLabel()
+        self.notesBtn=button('ノーツ比較',self.timing.compare)
         l.addLayout(row(label('タイムライン','section'),self.showNotes,self.overlay,self.legend,None,
-            button('ノーツ比較',lambda:self.tabs.setCurrentWidget(self.timing)),label('表示幅'),self.zoom))
+            self.notesBtn,label('表示幅'),self.zoom))
         self.overview=Overview();l.addWidget(self.overview);self.overview.inspect.connect(self.timing.from_timeline)
         self.line=Timeline();self.line.seek.connect(self.goto);l.addWidget(self.line,3)
         self.line.inspect.connect(self.timing.from_timeline);self.change_view()
@@ -167,7 +168,7 @@ class Main(QMainWindow):
             try:kind,data=self.cap.q.get_nowait()
             except Empty:break
             if kind=='devices':self.control.refresh()
-            elif kind=='edge':self.control.edge(*data)
+            elif kind=='edge' and self.control.isVisible():self.control.edge(*data)
             elif kind=='audio_error':
                 self.sound.setChecked(False);self.sound.setToolTip(data);self.recStatus.setText('再生音声エラー')
             elif kind=='error':
@@ -182,6 +183,15 @@ class Main(QMainWindow):
     def dropEvent(self,e):self.open(e.mimeData().urls()[0].toLocalFile())
     def open(self,path,direct=None):
         self.pause();self.save()
+        p=Path(path)
+        if direct is None and p.name.lower()=='game.mp4' and p.with_name('session.json').is_file():
+            try:
+                meta=json.loads(p.with_name('session.json').read_text('utf8'))
+                if (meta.get('schema')=='SevenReview2' and meta.get('settings',{}).get('play_low')
+                        and (not meta['settings'].get('camera') or p.with_name('camera.mp4').exists())
+                        and (not meta.get('log') or Path(meta['log']).name==meta['log'])):
+                    direct=meta;path=p.parent
+            except (OSError,ValueError,AttributeError,TypeError):pass
         if direct:
             from direct_review import DirectMovie
             m=DirectMovie(path,direct)
@@ -216,6 +226,7 @@ class Main(QMainWindow):
         self.sound.setEnabled(has_audio);self.sound.setChecked(has_audio and not self.testAttribute(Qt.WA_DontShowOnScreen))
         if session:
             st=session['stats']['game'];info=f"補完 {st['duplicates']}/{st['frames']} F"
+            if 'queue_drops' in st:info=f"画面 {st['width']}×{st['height']}  欠落 {st['duplicates']} F"
             if session.get('simulation'):info='模擬入力  '+info
             if session['stats'].get('audio',{}).get('packets',1)==0:info='音声受信なし  '+info
             reason=session['stats'].get('audio',{}).get('reason','')
@@ -243,11 +254,15 @@ class Main(QMainWindow):
                 hz=cam.get('source_fps',cam['reads']*cam['fps']/max(1,cam['frames']))
                 info=label(f"手元  {hz:.1f} fps   補完 {cam['duplicates']}/{cam['frames']}",'note' if hz<20 else 'section')
                 info.setToolTip(cam.get('capture_format','旧版の取得数から概算'))
+                if 'source_width' in cam:
+                    info.setText(f"手元 {cam['source_width']}×{cam['source_height']}  {hz:.1f} fps")
+                    info.setToolTip(info.toolTip()+f"  /  欠落相当 {cam['duplicates']} F")
                 self.books.addWidget(info)
         self.books.addStretch();self.books.addWidget(button('最新の録画',self.latest))
         self.books.addWidget(label('← → コマ送り    Space 再生    1–7 記録'))
         self.marksList();self.showFrame(d['i']);self.refresh();self.change_view()
         if d.get('auto_notes'):self.tabs.setCurrentWidget(self.timing)
+        if direct and direct['settings'].get('play_low'):self.timing.begin_auto()
     def latest(self):
         if self.recorder.quick and self.recorder.stage=='mixing':
             path=self.recorder.quick
@@ -255,7 +270,12 @@ class Main(QMainWindow):
             return
         folder=Path(self.recorder.defaults()['folder'])
         paths=[p for p in folder.glob('SR_*/review*.mp4') if p.with_suffix('.json').exists() and '.partial.' not in p.name]
+        paths.extend(p for p in folder.glob('SR_*/session.json') if (p.parent/'game.mp4').exists())
         if not paths:return self.choose()
+        latest=max(paths,key=lambda p:p.stat().st_mtime_ns)
+        if latest.name=='session.json':
+            self.open(latest.parent,json.loads(latest.read_text('utf8')))
+            return
         self.open(max(paths,key=lambda p:p.stat().st_mtime_ns))
         self.tabs.setCurrentWidget(self.timing)
     def store_estimates(self):
@@ -345,7 +365,10 @@ class Main(QMainWindow):
             if len(d.boxes)!=3:raise ValueError('3か所すべてを指定してください')
             crops=[[round(a*b) for a,b in zip(d.boxes[k],[m.w,m.h,m.w,m.h])] for k in names]
             if crops[1]!=self.data['crops'][1]:self.data['boxes']={}
+            changed=crops[0]!=self.data['crops'][0]
             self.data['crops']=crops;self.showFrame(self.i);self.save()
+            if changed and self.timing.pending is not None:
+                self.timing.cancel_auto();self.timing.begin_auto()
     def boxes(self):
         if not self.movie:return
         self.pause();d=Region(self,self.last_hand,self.data['boxes'],list('1234567'))
@@ -465,6 +488,7 @@ class Main(QMainWindow):
             if self.recorder.stage in ('starting','recording'):self.recorder.cancel()
             self.recorder.restore()
             return
+        self.timing.cancel_auto()
         self.recorder.hide_monitor();self.recorder.unregister();self.recorder.tray.hide()
         self.pause();self.save();self.poll.stop()
         self.cap.stop();self.listener.stop()
