@@ -15,7 +15,7 @@ Local video review and controller timing analysis for 7-key rhythm games. Japane
 
 ## 起動する
 
-2.6.1 preview のソース版です。Windows 11 x64、Python 3.13 x64 と Python Launcher を用意し、展開した `main.py` のあるフォルダーで PowerShell を開きます。初回の依存パッケージ取得にはインターネット接続が必要です。
+この手順は main ブランチの開発版向けです。配布版と同じコードを使う場合は [v2.6.1-preview](https://github.com/dodode725/SevenReview/tree/v2.6.1-preview) を選んでください。Windows 11 x64、Python 3.13 x64 と Python Launcher を用意し、展開した `main.py` のあるフォルダーで PowerShell を開きます。初回の依存パッケージ取得にはインターネット接続が必要です。
 
 ```powershell
 py -3.13 -m venv .venv
@@ -77,13 +77,17 @@ time_ms,key
 
 ## 指先追跡（任意）
 
-`.\.venv\Scripts\python.exe -m pip install mediapipe==0.10.35` を実行し、[Google の Hand Landmarker モデル情報](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker) で配布条件を確認して対応するモデルを取得します。`hand_landmarker.task` として `hands.py` と同じフォルダーに置き、再起動します。「鍵領域」を指定してから「指先追跡」をオンにします。モデルは同梱・自動取得しません。位置候補には誤りがあり、重なりだけで押下を登録しません。
+`.\.venv\Scripts\python.exe -m pip install mediapipe==0.10.35` を実行し、[Google の Hand Landmarker モデル情報](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker) で配布条件を確認して対応するモデルを取得します。`hand_landmarker.task` としてルートの `main.py` と同じフォルダーに置き、再起動します。「鍵領域」を指定してから「指先追跡」をオンにします。モデルは同梱・自動取得しません。位置候補には誤りがあり、重なりだけで押下を登録しません。
 
 ## データの扱い
 
 初期保存先は Windows の「ビデオ」内の `SevenReviewPreview`、設定・動画別の編集状態・エラーログは `%LOCALAPPDATA%\SevenReviewPreview` です。記録はローカル処理です。同期フォルダーやネットワークドライブは利用者の設定に従います。信頼できる素材を開いてください。
 
 録画、音声、入力CSV、JSON、ログには個人情報・機器識別子・パスが含まれる場合があります。Issue や公開リポジトリには貼らず、模擬データでの再現手順と匿名化した数値を使ってください。不要な素材を削除する前に合成動画と必要なログを確認してください。
+
+## 開発者向け
+
+[コードの構成と変更時の確認事項](docs/architecture.md) に処理の流れ、時刻の単位、設定の互換性をまとめています。アプリ本体は `sevenreview/`、テストは `tests/`、GUI の動作確認は `scripts/` にあります。
 
 ## 検証する
 

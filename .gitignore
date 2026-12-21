@@ -1,8 +1,9 @@
-# Keep the public tree restricted to source and documentation.
+# Publish only source, tests, build settings, and reviewed documentation.
 *
 !/.gitignore
 !/*.py
 !/requirements.txt
+!/pyproject.toml
 !/README.md
 !/DEPENDENCIES.md
 !/LICENSE
@@ -10,4 +11,14 @@
 !/docs/
 !/docs/review.png
 !/docs/comparison.png
-
+!/docs/architecture.md
+!/sevenreview/
+!/sevenreview/**/
+!/sevenreview/**/*.py
+!/tests/
+!/tests/*.py
+!/scripts/
+!/scripts/*.py
+!/.github/
+!/.github/workflows/
+!/.github/workflows/tests.yml
